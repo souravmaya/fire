@@ -1,75 +1,143 @@
 <!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
+<html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Sniper Tag</title>
 <style>
-body{margin:0;background:#000;color:#fff;font:600 18px system-ui,sans-serif;overflow:hidden;height:100vh;height:100dvh;touch-action:manipulation}
-video,canvas{position:fixed;inset:0;width:100%;height:100%;object-fit:cover}
-#scope{position:fixed;left:50%;top:50%;width:70vmin;height:70vmin;transform:translate(-50%,-50%);border:3px solid #9f9;border-radius:50%;box-shadow:0 0 0 200vmax #000a;background:linear-gradient(#9f9,#9f9) center/100% 1px no-repeat,linear-gradient(#9f9,#9f9) center/1px 100% no-repeat}
-#hud{position:fixed;top:calc(12px + env(safe-area-inset-top));left:12px;right:12px;text-align:center}
-#msg{position:fixed;top:14%;width:100%;text-align:center;font-size:34px;color:#ffd400;text-shadow:0 2px 6px #000}
-button{position:fixed;bottom:calc(24px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);padding:18px 48px;border:0;border-radius:40px;background:#d22;color:#fff;font:700 22px system-ui}
+body{margin:0;background:#000;color:#fff;font:600 17px system-ui,sans-serif;overflow:hidden;touch-action:manipulation;text-align:center}
+video,canvas{position:fixed;left:0;top:0;width:100vw;height:100vh;height:100dvh;object-fit:cover}
+div,button,input{position:relative;font:inherit}
+button{margin:6px;padding:14px 26px;border:0;border-radius:30px;background:#d22;color:#fff}
 button:disabled{background:#555}
-</style>
-</head>
-<body>
-<video id="v" autoplay playsinline muted></video>
-<canvas id="c"></canvas>
-<div id="scope"></div>
+input{width:6em;padding:12px;text-align:center}
+#hud{margin-top:calc(10px + env(safe-area-inset-top));text-shadow:0 1px 4px #000;white-space:pre-line}
+#msg{margin-top:8vh;font-size:30px;color:#ffd400;text-shadow:0 2px 6px #000}
+#play{position:fixed;bottom:calc(16px + env(safe-area-inset-bottom));width:100%;display:none}
+</style></head><body>
+<video id="v" playsinline muted></video><canvas id="c"></canvas>
 <div id="hud">Play only with friends who agree</div>
+<div id="lobby"><button id="hostB">Create game</button><br>
+<input id="code" inputmode="numeric" maxlength="4" placeholder="Code"><button id="joinB">Join</button></div>
 <div id="msg"></div>
-<button id="b">Start game</button>
+<div id="play"><button id="startB">Start match</button><button id="reloadB">Reload</button><button id="fireB">Fire</button></div>
 <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script>
-const x=c.getContext('2d');
-let model,people=[],score=0,ammo=10,time=60,playing=false,timer;
-const hud_=()=>hud.textContent=`Score ${score}   Shots ${ammo}   Time ${time}s`;
+const NAMES=['RED','BLUE','GREEN','YELLOW'],HUES=[0,220,125,55],PRE='stag-game-';
+const x=c.getContext('2d'),s=document.createElement('canvas').getContext('2d',{willReadFrequently:true});
+let model,peer,host,conns=[],me=0,room,players=[],live=false,ammo=6,busy=false,people=[],shown=[];
+const say=t=>msg.textContent=t;
+async function setup(){
+  if(model)return;
+  say('Loading…');
+  v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:640}}});
+  await v.play();
+  model=await cocoSsd.load({base:'lite_mobilenet_v2'});
+  detect();draw();
+}
 async function detect(){
-  try{
-    people=(await model.detect(v)).filter(p=>p.class==='person'&&p.score>0.5);
-    c.width=innerWidth;c.height=innerHeight;
-    x.strokeStyle='#ffd400';x.lineWidth=3;
-    people.forEach(p=>x.strokeRect(...screenBox(p.bbox)));
-  }catch(e){}
-  setTimeout(detect,100);
+  try{people=(await model.detect(v,6,0.5)).filter(p=>p.class==='person')}catch(e){}
+  setTimeout(detect,30);
 }
-function screenBox([a,b,w,h]){
-  const s=Math.max(innerWidth/v.videoWidth,innerHeight/v.videoHeight);
-  return [a*s+(innerWidth-v.videoWidth*s)/2,b*s+(innerHeight-v.videoHeight*s)/2,w*s,h*s];
+function box([a,b,w,h]){
+  const k=Math.max(innerWidth/v.videoWidth,innerHeight/v.videoHeight);
+  return [a*k+(innerWidth-v.videoWidth*k)/2,b*k+(innerHeight-v.videoHeight*k)/2,w*k,h*k];
 }
-function begin(){
-  score=0;ammo=10;time=60;playing=true;msg.textContent='';b.textContent='Fire';hud_();
-  timer=setInterval(()=>{time--;hud_();if(time<=0)end()},1000);
+function draw(){
+  c.width=innerWidth;c.height=innerHeight;
+  const cx=c.width/2,cy=c.height/2,r=Math.min(cx,cy)*.55;
+  shown=people.map((p,i)=>{const t=box(p.bbox),o=shown[i]||t;return t.map((n,j)=>o[j]+(n-o[j])*.35)});
+  x.lineWidth=2;x.strokeStyle='#ffd400';shown.forEach(b=>x.strokeRect(...b));
+  x.strokeStyle='#9f9';x.beginPath();x.arc(cx,cy,r,0,7);
+  x.moveTo(cx-r,cy);x.lineTo(cx+r,cy);x.moveTo(cx,cy-r);x.lineTo(cx,cy+r);x.stroke();
+  requestAnimationFrame(draw);
 }
-function end(){
-  playing=false;clearInterval(timer);
-  msg.textContent=`Game over: ${score}`;b.textContent='Play again';
-}
-let last=0;
-b.onclick=async()=>{
-  if(!model){
-    b.disabled=true;msg.textContent='Loading…';
-    try{
-      v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}});
-      await v.play();
-      model=await cocoSsd.load();
-      detect();begin();
-    }catch(e){msg.textContent='Could not start. Allow camera and check internet.'}
-    b.disabled=false;return;
+function colourOf([a,b,w,h]){
+  s.canvas.width=s.canvas.height=20;
+  s.drawImage(v,a+w*.35,b+h*.25,w*.3,h*.25,0,0,20,20);
+  const d=s.getImageData(0,0,20,20).data,votes=[0,0,0,0];
+  for(let i=0;i<d.length;i+=4){
+    const [r,g,bl]=[d[i],d[i+1],d[i+2]],mx=Math.max(r,g,bl),df=mx-Math.min(r,g,bl);
+    if(mx<60||df/mx<.4)continue;
+    let hue=60*(mx===r?(g-bl)/df:mx===g?(bl-r)/df+2:(r-g)/df+4);
+    if(hue<0)hue+=360;
+    HUES.forEach((t,n)=>{if(Math.min(Math.abs(hue-t),360-Math.abs(hue-t))<25)votes[n]++});
   }
-  if(!playing)return begin();
-  if(Date.now()-last<700)return;
-  last=Date.now();ammo--;
-  const cx=innerWidth/2,cy=innerHeight/2;
-  const hit=people.some(p=>{const[a,d,w,h]=screenBox(p.bbox);return cx>a&&cx<a+w&&cy>d&&cy<d+h});
-  if(hit){score++;navigator.vibrate?.(200)}
-  msg.textContent=hit?'TAGGED! OUT':'Miss';
-  setTimeout(()=>{if(playing)msg.textContent=''},600);
-  hud_();if(!ammo)end();
+  const best=Math.max(...votes);
+  return best>60?votes.indexOf(best):-1;
+}
+function render(){
+  hud.textContent=`Room ${room}   You wear ${NAMES[me]}\n`+players.map((p,i)=>p?`${NAMES[i]}: ${p.hp>0?p.hp+' HP':'OUT'}, ${p.score} hits`:'').filter(Boolean).join('\n')+`\nShots ${ammo}`;
+  startB.style.display=host&&!live?'':'none';
+}
+function send(m){conns.forEach(k=>k&&k.open&&k.send(m))}
+function sync(note){send({players,live,note});update(note)}
+function update(note){
+  if(note)say(note);
+  lobby.style.display='none';play.style.display='block';render();
+}
+function shot(from,to){
+  const a=players[from],t=players[to];
+  if(!live||!a||!t||from===to||a.hp<=0||t.hp<=0)return;
+  t.hp-=34;a.score++;
+  const left=players.filter(p=>p&&p.hp>0);
+  if(left.length<2)live=false;
+  sync(!live?`${NAMES[from]} WINS`:t.hp<=0?`${NAMES[to]} is OUT`:`${NAMES[from]} hit ${NAMES[to]}`);
+}
+hostB.onclick=async()=>{
+  hostB.disabled=true;
+  try{await setup()}catch(e){hostB.disabled=false;return say('Allow camera and check internet')}
+  room=String(1000+Math.random()*9000|0);
+  peer=new Peer(PRE+room);
+  peer.on('error',()=>{say('Connection error. Try again.');hostB.disabled=false});
+  peer.on('open',()=>{host=true;players=[{hp:100,score:0}];update('Share code '+room)});
+  peer.on('connection',k=>k.on('open',()=>{
+    let id=1;while(conns[id]&&conns[id].open)id++;
+    if(id>3||live){k.send({full:true});return}
+    conns[id]=k;players[id]={hp:100,score:0};
+    k.send({id,room});sync(NAMES[id]+' joined');
+    k.on('data',m=>shot(id,m.to));
+    k.on('close',()=>{players[id]=null;conns[id]=null;if(players.filter(p=>p&&p.hp>0).length<2)live=false;sync(NAMES[id]+' left')});
+  }));
 };
-</script>
-</body>
-</html>
+joinB.onclick=async()=>{
+  const n=code.value.trim();if(n.length!==4)return say('Enter the 4-digit code');
+  joinB.disabled=true;
+  const fail=t=>{say(t);joinB.disabled=false};
+  try{await setup()}catch(e){return fail('Allow camera and check internet')}
+  say('Joining…');
+  peer=new Peer();
+  peer.on('error',()=>fail('Could not join. Check the code.'));
+  peer.on('open',()=>{
+    const k=peer.connect(PRE+n,{reliable:true});conns=[k];
+    k.on('data',m=>{
+      if(m.full)return fail('Game is full or already started');
+      if(m.room){me=m.id;room=m.room;return}
+      if(m.live&&!live)ammo=6;
+      players=m.players;live=m.live;update(m.note);
+    });
+    k.on('close',()=>{live=false;say('Host left. Reload the page.')});
+  });
+};
+startB.onclick=()=>{
+  if(players.filter(Boolean).length<2)return say('Waiting for players');
+  players.forEach(p=>p&&(p.hp=100,p.score=0));live=true;ammo=6;sync('GO!');
+};
+fireB.onclick=()=>{
+  if(!live||busy||players[me].hp<=0)return;
+  if(!ammo)return say('Reload!');
+  busy=true;setTimeout(()=>busy=false,400);ammo--;render();
+  const cx=innerWidth/2,cy=innerHeight/2;
+  const p=people.find(p=>{const[a,b,w,h]=box(p.bbox);return cx>a&&cx<a+w&&cy>b&&cy<b+h});
+  if(!p)return say('Miss');
+  const to=colourOf(p.bbox);
+  if(to<0||to===me||!players[to])return say('Colour not clear');
+  navigator.vibrate?.(150);
+  host?shot(me,to):conns[0].send({to});
+};
+reloadB.onclick=()=>{
+  if(busy)return;
+  busy=true;say('Reloading…');
+  setTimeout(()=>{ammo=6;busy=false;say('');render()},1500);
+};
+</script></body></html>
