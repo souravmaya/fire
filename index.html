@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Sniper Tag</title>
+<style>
+body{margin:0;background:#000;color:#fff;font:600 18px system-ui,sans-serif;overflow:hidden;height:100vh;height:100dvh;touch-action:manipulation}
+video,canvas{position:fixed;inset:0;width:100%;height:100%;object-fit:cover}
+#scope{position:fixed;left:50%;top:50%;width:70vmin;height:70vmin;transform:translate(-50%,-50%);border:3px solid #9f9;border-radius:50%;box-shadow:0 0 0 200vmax #000a;background:linear-gradient(#9f9,#9f9) center/100% 1px no-repeat,linear-gradient(#9f9,#9f9) center/1px 100% no-repeat}
+#hud{position:fixed;top:calc(12px + env(safe-area-inset-top));left:12px;right:12px;text-align:center}
+#msg{position:fixed;top:14%;width:100%;text-align:center;font-size:34px;color:#ffd400;text-shadow:0 2px 6px #000}
+button{position:fixed;bottom:calc(24px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);padding:18px 48px;border:0;border-radius:40px;background:#d22;color:#fff;font:700 22px system-ui}
+button:disabled{background:#555}
+</style>
+</head>
+<body>
+<video id="v" autoplay playsinline muted></video>
+<canvas id="c"></canvas>
+<div id="scope"></div>
+<div id="hud">Play only with friends who agree</div>
+<div id="msg"></div>
+<button id="b">Start game</button>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+<script>
+const x=c.getContext('2d');
+let model,people=[],score=0,ammo=10,time=60,playing=false,timer;
+const hud_=()=>hud.textContent=`Score ${score}   Shots ${ammo}   Time ${time}s`;
+async function detect(){
+  try{
+    people=(await model.detect(v)).filter(p=>p.class==='person'&&p.score>0.5);
+    c.width=innerWidth;c.height=innerHeight;
+    x.strokeStyle='#ffd400';x.lineWidth=3;
+    people.forEach(p=>x.strokeRect(...screenBox(p.bbox)));
+  }catch(e){}
+  setTimeout(detect,100);
+}
+function screenBox([a,b,w,h]){
+  const s=Math.max(innerWidth/v.videoWidth,innerHeight/v.videoHeight);
+  return [a*s+(innerWidth-v.videoWidth*s)/2,b*s+(innerHeight-v.videoHeight*s)/2,w*s,h*s];
+}
+function begin(){
+  score=0;ammo=10;time=60;playing=true;msg.textContent='';b.textContent='Fire';hud_();
+  timer=setInterval(()=>{time--;hud_();if(time<=0)end()},1000);
+}
+function end(){
+  playing=false;clearInterval(timer);
+  msg.textContent=`Game over: ${score}`;b.textContent='Play again';
+}
+let last=0;
+b.onclick=async()=>{
+  if(!model){
+    b.disabled=true;msg.textContent='Loading…';
+    try{
+      v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}});
+      await v.play();
+      model=await cocoSsd.load();
+      detect();begin();
+    }catch(e){msg.textContent='Could not start. Allow camera and check internet.'}
+    b.disabled=false;return;
+  }
+  if(!playing)return begin();
+  if(Date.now()-last<700)return;
+  last=Date.now();ammo--;
+  const cx=innerWidth/2,cy=innerHeight/2;
+  const hit=people.some(p=>{const[a,d,w,h]=screenBox(p.bbox);return cx>a&&cx<a+w&&cy>d&&cy<d+h});
+  if(hit){score++;navigator.vibrate?.(200)}
+  msg.textContent=hit?'TAGGED! OUT':'Miss';
+  setTimeout(()=>{if(playing)msg.textContent=''},600);
+  hud_();if(!ammo)end();
+};
+</script>
+</body>
+</html>
